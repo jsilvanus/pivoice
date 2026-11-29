@@ -56,6 +56,28 @@ export const commands = [
     "auth": "none"
   },
   {
+    "operationId": "getLogging",
+    "command": "get-logging",
+    "method": "GET",
+    "path": "/api/v1/logging",
+    "summary": "Timing log state (timing on/off, until, dropped, records). Records never hold transcript text",
+    "pathParams": [],
+    "hasBody": false,
+    "streams": false,
+    "auth": "bearer"
+  },
+  {
+    "operationId": "getLoggingTiming",
+    "command": "get-logging-timing",
+    "method": "GET",
+    "path": "/api/v1/logging/timing",
+    "summary": "Timing records since an epoch-ms time, oldest first (limit 1-1000, newest kept)",
+    "pathParams": [],
+    "hasBody": false,
+    "streams": false,
+    "auth": "bearer"
+  },
+  {
     "operationId": "getRadio",
     "command": "get-radio",
     "method": "GET",
@@ -138,6 +160,17 @@ export const commands = [
     "method": "PUT",
     "path": "/api/v1/audio/mixer",
     "summary": "Set ALSA mixer controls, volume levels, or mute/switch toggles (amixer sset)",
+    "pathParams": [],
+    "hasBody": true,
+    "streams": false,
+    "auth": "bearer"
+  },
+  {
+    "operationId": "setLogging",
+    "command": "set-logging",
+    "method": "PUT",
+    "path": "/api/v1/logging",
+    "summary": "Switch the timing log on (ttlMinutes 1-1440, default 240; it then switches itself off) or off",
     "pathParams": [],
     "hasBody": true,
     "streams": false,

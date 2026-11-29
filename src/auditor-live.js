@@ -1,4 +1,7 @@
 import { EventEmitter } from 'node:events';
+import { textHash } from './timing-log.js';
+
+const PUSH_STATS_MS = 10_000;
 
 /** Controls an Auditor live session (direct 16 kHz mono s16le PCM push or RTSP/SRT pull). */
 export class AuditorLiveClient extends EventEmitter {
@@ -16,9 +19,13 @@ export class AuditorLiveClient extends EventEmitter {
   #pcmQueue = [];
   #pcmPumping = false;
   #maxQueuedChunks = 64;
+  #timing = null;
+  #statsTimer = null;
+  #stats = null;
 
-  constructor({ url, apiKey, source = null, inputMode = null, language = 'fi', fetchFn = globalThis.fetch }) {
+  constructor({ url, apiKey, source = null, inputMode = null, language = 'fi', fetchFn = globalThis.fetch, timing = null }) {
     super();
+    this.#timing = timing;
     this.#baseUrl = url.replace(/\/$/, '');
     this.#apiKey = apiKey;
     this.#source = source;
@@ -89,6 +96,17 @@ export class AuditorLiveClient extends EventEmitter {
       return this.status();
     }
     this.#sessionId = id;
+    this.#timing?.record('auditor_session', {
+      sessionId: id,
+      inputMode: this.#inputMode,
+      prerollStartMs: preRollStartMs,
+      prerollBytes: preRollPcm ? preRollPcm.length : 0,
+    });
+    if (this.#timing && this.#inputMode === 'push') {
+      this.#stats = { blocks: 0, bytes: 0, firstCaptureMs: null, lastCaptureMs: null, droppedBlocks: 0 };
+      this.#statsTimer = setInterval(() => this.#emitPushStats(), PUSH_STATS_MS);
+      this.#statsTimer.unref?.();
+    }
     this.#controller = new AbortController();
     void this.#readEvents(id, this.#controller.signal).catch((err) => {
       if (!this.#stopping) this.emit('live-error', err);
@@ -109,6 +127,7 @@ export class AuditorLiveClient extends EventEmitter {
     this.#controller?.abort();
     this.#controller = null;
     this.#sessionId = null;
+    this.#clearPushStats();
     this.#pcmQueue = [];
     try {
       if (this.#inputMode === 'push') {
@@ -130,13 +149,35 @@ export class AuditorLiveClient extends EventEmitter {
   }
 
   /** Pushes raw 16 kHz mono s16le PCM bytes to an active push-mode live session. */
-  pushPcm(pcm) {
+  pushPcm(pcm, captureMs = null) {
     if (this.#inputMode !== 'push' || !this.running || !Buffer.isBuffer(pcm) || pcm.length === 0) return;
+    if (this.#stats) {
+      this.#stats.blocks++;
+      this.#stats.bytes += pcm.length;
+      if (captureMs !== null) {
+        this.#stats.firstCaptureMs ??= captureMs;
+        this.#stats.lastCaptureMs = captureMs;
+      }
+    }
     if (this.#pcmQueue.length >= this.#maxQueuedChunks) {
       this.#pcmQueue.shift();
+      if (this.#stats) this.#stats.droppedBlocks++;
     }
     this.#pcmQueue.push(pcm);
     void this.#pumpPcm();
+  }
+
+  /** Timing record summarising the pushed blocks since the last one (not one record per block). */
+  #emitPushStats() {
+    if (!this.#stats) return;
+    this.#timing?.record('push_stats', { ...this.#stats, queueLength: this.#pcmQueue.length, sessionId: this.#sessionId });
+    this.#stats = { blocks: 0, bytes: 0, firstCaptureMs: null, lastCaptureMs: null, droppedBlocks: 0 };
+  }
+
+  #clearPushStats() {
+    if (this.#statsTimer) clearInterval(this.#statsTimer);
+    this.#statsTimer = null;
+    this.#stats = null;
   }
 
   async #pumpPcm() {
@@ -197,10 +238,23 @@ export class AuditorLiveClient extends EventEmitter {
               const startMs = Date.parse(data.wall_start);
               const endMs = Date.parse(data.wall_end);
               if (Number.isFinite(startMs) && Number.isFinite(endMs)) {
-                this.emit('transcript', {
+                const text = String(data.text ?? '');
+                const event = {
                   seq: Number(data.sequence) || 0, chunkSeq: null, startMs, endMs,
-                  text: String(data.text ?? ''), language: data.language ?? this.#language,
+                  text, language: data.language ?? this.#language,
+                  // Raw values as the auditor sent them, for the timing log.
+                  session: id, wallStart: data.wall_start, wallEnd: data.wall_end,
+                };
+                this.#timing?.record('auditor_event', {
+                  session: id,
+                  sequence: Number(data.sequence) || 0,
+                  wallStart: data.wall_start,
+                  wallEnd: data.wall_end,
+                  receivedAt: Date.now(),
+                  textLength: text.length,
+                  textHash: text ? textHash(text.trim()) : null,
                 });
+                this.emit('transcript', event);
               }
             } else if (eventName === 'status' || eventName === 'error') {
               this.emit('live-event', { type: eventName, data });

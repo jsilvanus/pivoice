@@ -422,6 +422,75 @@ paths:
                 $ref: "#/components/schemas/TranslationLanguages"
         "401":
           $ref: "#/components/responses/Unauthorized"
+  /api/v1/logging:
+    get:
+      operationId: getLogging
+      tags:
+        - logging
+      summary: Timing log state (timing on/off, until, dropped, records). Records never hold transcript text
+      responses:
+        "200":
+          description: Timing log state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  timing: { type: boolean }
+                  until: { type: string, nullable: true }
+                  dropped: { type: integer }
+                  records: { type: integer }
+    put:
+      operationId: setLogging
+      tags:
+        - logging
+      summary: Switch the timing log on (ttlMinutes 1-1440, default 240; it then switches itself off) or off
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [timing]
+              properties:
+                timing: { type: boolean }
+                ttlMinutes: { type: integer, minimum: 1, maximum: 1440 }
+      responses:
+        "200":
+          description: Timing log state after the change
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Invalid body
+  /api/v1/logging/timing:
+    get:
+      operationId: getLoggingTiming
+      tags:
+        - logging
+      summary: Timing records since an epoch-ms time, oldest first (limit 1-1000, newest kept)
+      parameters:
+        - name: since
+          in: query
+          schema: { type: number }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 1000 }
+      responses:
+        "200":
+          description: Records
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  records:
+                    type: array
+                    items:
+                      type: object
+        "400":
+          description: Invalid query
 components:
   securitySchemes:
     bearerAuth:
