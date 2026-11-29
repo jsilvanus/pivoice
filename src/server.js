@@ -3,6 +3,7 @@ import http from 'node:http';
 import { ZodError } from 'zod';
 import { redactConfig } from './config.js';
 import { ServiceError } from './service.js';
+import { validTtlMinutes } from './timing-log.js';
 
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -26,6 +27,9 @@ export const ROUTES = {
   'GET /api/v1/translation': 'getTranslation',
   'PUT /api/v1/translation': 'updateTranslation',
   'GET /api/v1/translation/languages': 'getTranslationLanguages',
+  'GET /api/v1/logging': 'getLogging',
+  'PUT /api/v1/logging': 'setLogging',
+  'GET /api/v1/logging/timing': 'getLoggingTiming',
 };
 
 const TRANSLATION_PUT_KEYS = new Set(['mode', 'targets', 'routes', 'hostedEnabled', 'reloadMemory']);
@@ -62,6 +66,22 @@ export function createServer({ service, store, token = null, allowInsecure = fal
       }
       const card = url.searchParams.get('card') || body.card || undefined;
       return { body: await service.setMixer(card, body) };
+    },
+    getLogging: () => ({ body: service.timing.state() }),
+    setLogging: ({ body }) => {
+      const b = body ?? {};
+      if (typeof b.timing !== 'boolean') throw new HttpError(400, 'invalid_request', 'timing must be true or false');
+      if (b.ttlMinutes !== undefined && validTtlMinutes(b.ttlMinutes) === null) {
+        throw new HttpError(400, 'invalid_request', 'ttlMinutes must be an integer from 1 to 1440');
+      }
+      return { body: service.timing.setState({ timing: b.timing, ...(b.ttlMinutes !== undefined ? { ttlMinutes: b.ttlMinutes } : {}) }) };
+    },
+    getLoggingTiming: ({ url }) => {
+      const since = Number(url.searchParams.get('since') ?? 0);
+      const limit = url.searchParams.get('limit') === null ? 200 : Number(url.searchParams.get('limit'));
+      if (!Number.isFinite(since) || since < 0) throw new HttpError(400, 'invalid_request', 'since must be epoch milliseconds');
+      if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new HttpError(400, 'invalid_request', 'limit must be an integer from 1 to 1000');
+      return { body: { records: service.timing.records({ since, limit }) } };
     },
     getConfig: () => ({ body: redactConfig(store.get()) }),
     updateConfig: async ({ body }) => {

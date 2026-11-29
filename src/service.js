@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { AuditorClient } from './auditor.js';
 import { AuditorLiveClient } from './auditor-live.js';
+import { TimingLog, validTtlMinutes } from './timing-log.js';
 import { CaptureSupervisor, createSimulatedMixer, getAudioMixer, listAudioDevices, parseCardFromDevice, probeAudio, setAudioMixer } from './capture.js';
 import { RelayCaptions } from './captions/relay.js';
 import { StreamOnlineWatcher } from './captions/stream-status.js';
@@ -60,7 +61,10 @@ export class PiVoiceService {
   #auditorIdleTimer = null;
   #speechActive = false;
   #musicActive = false;
+  #lastLabel = 'unknown';
   #simulatedMixer = null;
+  /** Timing log for the caption chain (off by default; PIVOICE_TIMING_LOG=1 starts it on). */
+  timing;
   #createTranslation;
   #translation = null;
   #uploadSession = `pivoice-${randomUUID().slice(0, 8)}`;
@@ -81,6 +85,11 @@ export class PiVoiceService {
     this.#spawn = spawn;
     this.#createTranslation = createTranslationFn;
     this.#hub.setMaxListeners(0);
+    this.timing = new TimingLog({
+      app: 'pivoice',
+      enabled: ['1', 'on', 'true', 'yes'].includes(String(process.env.PIVOICE_TIMING_LOG ?? '').trim().toLowerCase()),
+      now,
+    });
 
     const cfg = store.get();
     this.capture = new CaptureSupervisor({ config: cfg.capture, spawn, now, minRestartMs, maxRestartMs });
@@ -94,6 +103,9 @@ export class PiVoiceService {
     this.#buildVoice(cfg);
     this.#spectral = new SpectralClassifier({ sampleRate: 16000 });
     this.#spectral.on('change', (status) => {
+      const at = Number.isFinite(status.at) ? status.at : this.#now();
+      this.timing.record('sound_label', { from: this.#lastLabel, to: status.label, at, confidence: status.confidence ?? null });
+      this.#lastLabel = status.label;
       this.#publish('classification', status);
       this.#musicActive = status.label === 'music';
       if (this.#musicActive) this.#activityDetected('music');
@@ -101,11 +113,13 @@ export class PiVoiceService {
     });
     this.#silero = new SileroVad();
     this.#silero.on('speech', (status) => {
+      this.timing.record('silero_speech', { at: this.#now() });
       this.#speechActive = true;
       this.#publish('speech-detection', status);
       this.#activityDetected('speech');
     });
     this.#silero.on('silence', (status) => {
+      this.timing.record('silero_silence', { at: this.#now() });
       this.#speechActive = false;
       this.#publish('speech-detection', status);
       this.#scheduleAuditorIdleClose();
@@ -378,11 +392,15 @@ export class PiVoiceService {
 
   #buildVoice(cfg) {
     this.voice = new VoiceGate(cfg.voice);
-    this.voice.on('open', ({ preroll }) => {
+    this.voice.on('open', ({ preroll, startMs }) => {
+      this.timing.record('vad_open', { startMs });
       this.radio.setVoice(true, preroll);
       // PiGateway, not the local VAD callback, opens activity-triggered sessions.
     });
-    this.voice.on('close', () => this.radio.setVoice(false));
+    this.voice.on('close', ({ atMs } = {}) => {
+      this.timing.record('vad_close', { atMs: atMs ?? null });
+      this.radio.setVoice(false);
+    });
     this.radio.setVoice(false);
   }
 
@@ -402,6 +420,7 @@ export class PiVoiceService {
           inputMode: useLivePush ? 'push' : 'pull',
           language: cfg.auditor.language,
           fetchFn: this.#fetchFn,
+          timing: this.timing,
         })
       : null;
     this.#pushAuditor = cfg.auditor.url
@@ -602,7 +621,7 @@ export class PiVoiceService {
     this.#silero.push(pcm, endMs);
     this.voice.push(pcm, startMs, this.#meter.rms); // the meter already measured this buffer's RMS
     if (this.#liveAuditor?.running && this.#liveAuditor.inputMode === 'push') {
-      this.#liveAuditor.pushPcm(pcm);
+      this.#liveAuditor.pushPcm(pcm, startMs);
     }
     const captureCfg = this.#store.get().capture;
     if (captureCfg.policy === 'auto' && this.#autoCaptureStartedAt !== null) {

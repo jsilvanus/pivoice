@@ -170,3 +170,20 @@ This project is an integral component of the [Pi Production Ecosystem](file:///d
 > [!IMPORTANT]
 > Any changes to this repository's architectural role, API routes, communication protocols, exposed ports, dependencies, or runtime status **must be documented in the central `piecosystem` coordination repository** (`docs/projects-catalog.md` and `docs/inter-service-matrix.md`).
 > Always verify cross-system health with `pnpm run status` in `D:\piecosystem`.
+
+## Timing log
+
+`src/timing-log.js` writes one `timing {...}` line per event of the caption chain and keeps the last 1000 records (rate cap 10 per second; skipped ones are counted in `dropped`). Off by default; `PIVOICE_TIMING_LOG=1` starts it on. It switches itself off after the TTL (1-1440 min, default 240). No record holds transcript text: only its length and an 8-hex sha1 (`textHash`), so the same caption can be matched across pivoice, pigateway and pitube.
+
+| Stage | Fields |
+| --- | --- |
+| `vad_open` / `vad_close` | `startMs` / `atMs`: the energy gate opening and closing (pivoice capture clock) |
+| `silero_speech` / `silero_silence` | `at`: Silero VAD changes, when Silero runs |
+| `sound_label` | `from`, `to`, `at`, `confidence`: every change of the music/speech label (not per frame) |
+| `auditor_session` | `sessionId`, `inputMode`, `prerollStartMs`, `prerollBytes` when a live auditor session starts |
+| `push_stats` | every 10 s while push mode runs: `blocks`, `bytes`, `firstCaptureMs`, `lastCaptureMs`, `queueLength`, `droppedBlocks` |
+| `auditor_event` | for each transcript from the auditor: `session`, `sequence`, `wallStart` and `wallEnd` exactly as received (strings), `receivedAt`, `textLength`, `textHash` |
+
+- `GET /api/v1/logging`, `PUT /api/v1/logging` with `{ "timing": true, "ttlMinutes": 240 }`, `GET /api/v1/logging/timing?since=<ms>&limit=<n>` (oldest first). The PUT needs the API token like the other writes.
+- CLI: `pivoice logging ...` via the generated commands (`getLogging`, `setLogging`, `getLoggingTiming`). PiGateway switches it together with pitube (`/api/v1/logging/chain` there).
+
