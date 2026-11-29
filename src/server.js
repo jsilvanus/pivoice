@@ -152,7 +152,10 @@ export function createServer({ service, store, token = null, allowInsecure = fal
         const issues = err.issues.map((i) => ({ path: i.path.join('.'), message: i.message }));
         return sendError(res, 400, 'invalid_config', 'Configuration is invalid', issues);
       }
-      if (err instanceof ServiceError) return sendError(res, err.status, err.code, err.message);
+      if (err instanceof ServiceError) {
+        if (err.retryAfterSeconds !== undefined) res.setHeader('Retry-After', String(Math.ceil(err.retryAfterSeconds)));
+        return sendError(res, err.status, err.code, err.message);
+      }
       if (err instanceof HttpError) return sendError(res, err.status, err.code, err.message);
       console.error('pivoice: request failed:', operationId, err.message);
       return sendError(res, 500, 'internal', 'Internal error');

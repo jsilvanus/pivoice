@@ -19,10 +19,11 @@ import { createTranslation } from './translation/index.js';
 import { allowedDirections, baseLanguage, ROLLOUT_TARGETS, SOURCE_LANGUAGES, TARGET_LANGUAGES } from './translation/policy.js';
 
 export class ServiceError extends Error {
-  constructor(status, code, message) {
+  constructor(status, code, message, { retryAfterSeconds } = {}) {
     super(message);
     this.status = status;
     this.code = code;
+    if (retryAfterSeconds !== undefined) this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -474,7 +475,16 @@ export class PiVoiceService {
     if (cfg.startWhen === 'speech' && trigger !== 'speech') throw new ServiceError(409, 'trigger_not_enabled', 'Auditor is configured to start on speech only');
     if (!['speech', 'music'].includes(trigger)) throw new ServiceError(400, 'invalid_trigger', 'trigger must be speech or music');
     const preRoll = this.#preroll.snapshotWithTiming();
-    const status = await this.#liveAuditor.start({ preRollPcm: preRoll.pcm, preRollStartMs: preRoll.startMs, delivery });
+    let status;
+    try {
+      status = await this.#liveAuditor.start({ preRollPcm: preRoll.pcm, preRollStartMs: preRoll.startMs, delivery });
+    } catch (err) {
+      // The Auditor's answer is an upstream failure, not a PiVoice bug: say so with the right status, not 500.
+      if (err.status === 429) {
+        throw new ServiceError(429, 'auditor_busy', err.message, { retryAfterSeconds: err.retryAfterSeconds ?? 30 });
+      }
+      throw new ServiceError(502, 'auditor_unavailable', err.message, { retryAfterSeconds: err.retryAfterSeconds });
+    }
     this.#publish('activity-session', { state: 'running', trigger, preRollBytes: preRoll.pcm.length, ...status });
     return { ...status, trigger, preRollBytes: preRoll.pcm.length };
   }

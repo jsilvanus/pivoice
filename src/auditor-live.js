@@ -83,7 +83,13 @@ export class AuditorLiveClient extends EventEmitter {
       };
     }
     const response = await this.#fetch(`${this.#baseUrl}/v1/live`, request);
-    if (!response.ok) throw new Error(`Auditor live start failed (HTTP ${response.status})`);
+    if (!response.ok) {
+      const err = new Error(`Auditor live start failed (HTTP ${response.status})`);
+      err.status = response.status;
+      const retryAfter = Number(response.headers?.get?.('retry-after'));
+      if (Number.isFinite(retryAfter) && retryAfter >= 0) err.retryAfterSeconds = retryAfter;
+      throw err;
+    }
     const body = await response.json();
     const id = body.id ?? body.session_id ?? body.session?.id;
     if (typeof id !== 'string' || !id) throw new Error('Auditor live start response did not contain a session id');

@@ -293,3 +293,37 @@ test('Auditor liveMode=push pipes capture PCM directly to /v1/live/{id}/audio wi
   assert.equal(audioCall.init.body.length, 1600);
   service.stop();
 });
+
+test('auditor 429 on session start becomes a 429 with Retry-After, not an internal error', async () => {
+  const { store } = await tempStore({
+    capture: { mode: 'alsa', device: 'hw:1,0', chunkSeconds: 1 },
+    auditor: { url: 'http://auditor:8090', liveSourceUrl: 'rtsp://mediamtx:8554/church', startWhen: 'speech', mode: 'on' },
+  });
+  const spawn = fakeSpawn();
+  const fetchFn = async (url) => {
+    if (url.endsWith('/v1/live')) return new Response('busy', { status: 429, headers: { 'retry-after': '12' } });
+    return jsonResponse({});
+  };
+  const service = new PiVoiceService({ store, spawn, fetchFn, now: () => NOW });
+  service.startCapture();
+  await assert.rejects(service.startActivitySession('speech'), (err) => {
+    assert.equal(err.status, 429);
+    assert.equal(err.code, 'auditor_busy');
+    assert.equal(err.retryAfterSeconds, 12);
+    return true;
+  });
+  service.stop();
+});
+
+test('other auditor start failures are reported as 502 auditor_unavailable', async () => {
+  const { store } = await tempStore({
+    capture: { mode: 'alsa', device: 'hw:1,0', chunkSeconds: 1 },
+    auditor: { url: 'http://auditor:8090', liveSourceUrl: 'rtsp://mediamtx:8554/church', startWhen: 'speech', mode: 'on' },
+  });
+  const spawn = fakeSpawn();
+  const fetchFn = async (url) => (url.endsWith('/v1/live') ? new Response('x', { status: 500 }) : jsonResponse({}));
+  const service = new PiVoiceService({ store, spawn, fetchFn, now: () => NOW });
+  service.startCapture();
+  await assert.rejects(service.startActivitySession('speech'), (err) => err.status === 502 && err.code === 'auditor_unavailable');
+  service.stop();
+});
