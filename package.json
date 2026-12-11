@@ -1,38 +1,41 @@
 {
-  "name": "pivoice",
-  "version": "1.0.0",
-  "description": "PiVoice: Hama microphone capture for web radio, live transcription (liturgos-auditor) and YouTube captions",
-  "type": "module",
-  "private": true,
-  "license": "UNLICENSED",
-  "packageManager": "pnpm@11.23.0",
-  "engines": {
-    "node": ">=24"
-  },
-  "main": "src/main.js",
-  "bin": {
-    "pivoice": "cli/pivoice.js"
-  },
-  "scripts": {
-    "start": "node src/main.js",
-    "generate": "node scripts/generate-cli.js",
-    "check:generated": "node scripts/generate-cli.js --check",
-    "setup:silero": "node scripts/setup-silero.js",
-    "test": "node --test"
-  },
-  "dependencies": {
-    "fffleet": "^2.8.0",
-    "lcyt": "^3.0.0",
-    "yaml": "^2.9.1",
-    "zod": "^3.24.2"
-  },
-  "pi": {
-    "service": "pivoice",
-    "displayName": "PiVoice",
-    "layer": "Layer 1: Southbound hardware",
-    "port": 3106,
-    "ports": {},
-    "healthEndpoint": "/health",
-    "envPortVar": "PIVOICE_PORT"
-  }
+    "name":  "pivoice",
+    "version":  "1.0.0",
+    "description":  "PiVoice: Hama microphone capture for web radio, live transcription (liturgos-auditor) and YouTube captions",
+    "type":  "module",
+    "private":  true,
+    "license":  "UNLICENSED",
+    "packageManager":  "pnpm@11.23.0",
+    "engines":  {
+                    "node":  "\u003e=24"
+                },
+    "main":  "src/main.js",
+    "bin":  {
+                "pivoice":  "cli/pivoice.js"
+            },
+    "scripts":  {
+                    "start":  "node src/main.js",
+                    "generate":  "node scripts/generate-cli.js",
+                    "check:generated":  "node scripts/generate-cli.js --check",
+                    "setup:silero":  "node scripts/setup-silero.js",
+                    "test":  "node --test"
+                },
+    "dependencies":  {
+                         "fffleet":  "^2.8.0",
+                         "lcyt":  "^3.0.0",
+                         "yaml":  "^2.9.1",
+                         "zod":  "^3.24.2"
+                     },
+    "pi":  {
+               "service":  "pivoice",
+               "displayName":  "PiVoice",
+               "layer":  "Layer 1: Southbound hardware",
+               "port":  3106,
+               "ports":  {
+
+                         },
+               "healthEndpoint":  "/health",
+               "envPortVar":  "PIVOICE_PORT"
+           },
+    "files":  "openapi"
 }
