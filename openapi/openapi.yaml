@@ -16,6 +16,7 @@ tags:
   - name: transcription
   - name: captions
   - name: translation
+  - name: vad
 paths:
   /health:
     get:
@@ -491,6 +492,52 @@ paths:
                       type: object
         "400":
           description: Invalid query
+  /api/v1/vad/noise-floor:
+    post:
+      operationId: sampleNoiseFloor
+      tags: [vad]
+      summary: Sample the live input for N seconds (room silence), derive the level-gate floor from it and apply it (dryRun only reports). Capture must be running.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                seconds: { type: number, minimum: 3, maximum: 120, default: 10, description: Sampling time; nobody should speak during it }
+                percentile: { type: number, minimum: 50, maximum: 100, default: 95, description: Percentile of frame levels taken as the room noise }
+                marginDb: { type: number, minimum: 0, maximum: 20, default: 6, description: Added above the noise percentile to get the floor }
+                dryRun: { type: boolean, default: false, description: Only report the measurement and the floor that would apply }
+      responses:
+        "200":
+          description: Measurement and floor (applied unless dryRun). Applied floor is runtime only; PIVOICE_VAD_FLOOR_DBFS sets it at start-up.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [floorDbfs, noiseDbfs, applied, dryRun]
+                properties:
+                  frames: { type: integer }
+                  percentile: { type: number }
+                  marginDb: { type: number }
+                  noiseDbfs: { type: number, description: Sampled noise level at the chosen percentile }
+                  meanDbfs: { type: number }
+                  peakDbfs: { type: number }
+                  floorDbfs: { type: number }
+                  seconds: { type: number }
+                  dryRun: { type: boolean }
+                  applied: { type: boolean }
+                  previousFloorDbfs: { type: number, nullable: true }
+                  envValue: { type: string, description: Line to put in the service environment to keep this floor across restarts }
+        "400":
+          description: Invalid body
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: Capture not running, or a sample already running
+        "422":
+          description: Sample too short or too loud to be room silence
 components:
   securitySchemes:
     bearerAuth:

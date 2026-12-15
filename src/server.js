@@ -4,6 +4,7 @@ import { ZodError } from 'zod';
 import { redactConfig } from './config.js';
 import { ServiceError } from './service.js';
 import { validTtlMinutes } from './timing-log.js';
+import { parseNoiseFloorOptions } from './noise-floor.js';
 
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -30,6 +31,7 @@ export const ROUTES = {
   'GET /api/v1/logging': 'getLogging',
   'PUT /api/v1/logging': 'setLogging',
   'GET /api/v1/logging/timing': 'getLoggingTiming',
+  'POST /api/v1/vad/noise-floor': 'sampleNoiseFloor',
 };
 
 const TRANSLATION_PUT_KEYS = new Set(['mode', 'targets', 'routes', 'hostedEnabled', 'reloadMemory']);
@@ -99,6 +101,15 @@ export function createServer({ service, store, token = null, allowInsecure = fal
     stopActivitySession: async ({ body }) => {
       if (!body || Object.keys(body).some((key) => key !== 'reason')) throw new HttpError(400, 'invalid_request', 'Body may contain only reason');
       return { body: await service.stopActivitySession(body.reason ?? 'gateway') };
+    },
+    sampleNoiseFloor: async ({ body }) => {
+      let options;
+      try {
+        options = parseNoiseFloorOptions(body ?? {});
+      } catch (err) {
+        throw new HttpError(400, 'invalid_request', err.message);
+      }
+      return { body: await service.sampleNoiseFloor(options) };
     },
     setActivityIdleClose: async ({ body }) => {
       if (!body || Object.keys(body).length !== 1 || !Object.hasOwn(body, 'idleCloseSeconds')) {

@@ -49,6 +49,7 @@ export class SileroVad extends EventEmitter {
   #error = null;
   #injected = null;
   #floorRms = null;
+  #floorDbfs = null;
   #stateDirty = false;
   #suspended = false;
   #speaking = false;
@@ -80,7 +81,8 @@ export class SileroVad extends EventEmitter {
     // 16 kHz / 512-sample frames = 31.25 frames/s; counting frames keeps this independent of the clock.
     this.#statusEveryFrames = Math.max(1, Math.round(31.25 / positiveNumber(statusHz, 5)));
     this.#injected = runtime && session ? { runtime, session } : null;
-    this.#floorRms = Number.isFinite(floorDbfs) && floorDbfs < 0 ? 32768 * 10 ** (floorDbfs / 20) : null;
+    this.#floorDbfs = Number.isFinite(floorDbfs) && floorDbfs < 0 ? floorDbfs : null;
+    this.#floorRms = this.#floorDbfs === null ? null : 32768 * 10 ** (this.#floorDbfs / 20);
     this.#modelPath = modelPath;
     this.#threshold = threshold;
     this.#hangoverMs = hangoverMs;
@@ -90,6 +92,25 @@ export class SileroVad extends EventEmitter {
   get ready() { return this.#ready; }
   get speaking() { return this.#speaking; }
   get suspended() { return this.#suspended; }
+  /** Current level-gate floor in dBFS, or null when the gate is off. */
+  get floorDbfs() { return this.#floorDbfs; }
+
+  /**
+   * Change the level-gate floor at runtime (not persisted; PIVOICE_VAD_FLOOR_DBFS sets it at start-up).
+   * Takes effect on the next frame. Pass null to turn the gate off.
+   */
+  setFloorDbfs(value) {
+    if (value === null) {
+      this.#floorDbfs = null;
+      this.#floorRms = null;
+      return null;
+    }
+    const n = Number(value);
+    if (!Number.isFinite(n) || n >= 0) throw new RangeError('floor must be a negative dBFS value, or null to turn the gate off');
+    this.#floorDbfs = n;
+    this.#floorRms = 32768 * 10 ** (n / 20);
+    return n;
+  }
   get lastSpeechAt() { return Number.isFinite(this.#lastSpeechAt) ? this.#lastSpeechAt : null; }
 
   async initialize() {

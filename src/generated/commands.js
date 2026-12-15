@@ -144,6 +144,17 @@ export const commands = [
     "auth": "bearer"
   },
   {
+    "operationId": "sampleNoiseFloor",
+    "command": "sample-noise-floor",
+    "method": "POST",
+    "path": "/api/v1/vad/noise-floor",
+    "summary": "Sample the live input for N seconds (room silence), derive the level-gate floor from it and apply it (dryRun only reports). Capture must be running.",
+    "pathParams": [],
+    "hasBody": true,
+    "streams": false,
+    "auth": "bearer"
+  },
+  {
     "operationId": "setActivityIdleClose",
     "command": "set-activity-idle-close",
     "method": "PUT",
