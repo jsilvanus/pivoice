@@ -14,6 +14,7 @@ import { Transcriber } from './transcriber.js';
 import { VoiceGate } from './vad.js';
 import { SpectralClassifier } from './spectral.js';
 import { SileroVad } from './silero-vad.js';
+import { FrameLevelSampler, NoiseFloorError, summarizeNoiseFloor } from './noise-floor.js';
 import { PiVoiceTelemetryPublisher } from './telemetry.js';
 import { createTranslation } from './translation/index.js';
 import { allowedDirections, baseLanguage, ROLLOUT_TARGETS, SOURCE_LANGUAGES, TARGET_LANGUAGES } from './translation/policy.js';
@@ -56,6 +57,7 @@ export class PiVoiceService {
   #liveRetryTimer = null;
   #meter = { rms: 0, rmsDbfs: null, peakDbfs: null, measuredAt: 0 };
   #vadOnDemand;
+  #noiseSampling = false;
   #spectral;
   #silero;
   #sileroInit = null;
@@ -252,6 +254,38 @@ export class PiVoiceService {
   }
 
   /** Notify PiGateway when a status/health poll has completed. */
+  /**
+   * Samples the live input for `seconds` (capture must be running), treats it as room silence and derives
+   * the level-gate floor from it. `dryRun` only reports; otherwise the floor is applied to the running
+   * Silero gate (not persisted: PIVOICE_VAD_FLOOR_DBFS is still the start-up value).
+   */
+  async sampleNoiseFloor({ seconds, percentile, marginDb, dryRun }) {
+    if (!this.capture.running) throw new ServiceError(409, 'capture_not_running', 'Start capture before sampling the noise floor');
+    if (this.#noiseSampling) throw new ServiceError(409, 'busy', 'A noise floor sample is already running');
+    this.#noiseSampling = true;
+    const sampler = new FrameLevelSampler();
+    const tap = ({ pcm }) => sampler.push(pcm);
+    this.capture.on('pcm', tap);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+    } finally {
+      this.capture.off('pcm', tap);
+      this.#noiseSampling = false;
+    }
+    let summary;
+    try {
+      summary = summarizeNoiseFloor(sampler.levels, { percentile, marginDb });
+    } catch (err) {
+      if (err instanceof NoiseFloorError) throw new ServiceError(422, err.code, err.message);
+      throw err;
+    }
+    const previousFloorDbfs = this.#silero.floorDbfs;
+    const applied = !dryRun;
+    if (applied) this.#silero.setFloorDbfs(summary.floorDbfs);
+    this.timing.record('noise_floor', { ...summary, applied, previousFloorDbfs });
+    return { ...summary, seconds, dryRun, applied, previousFloorDbfs, floorDbfs: summary.floorDbfs, envValue: `PIVOICE_VAD_FLOOR_DBFS=${summary.floorDbfs}` };
+  }
+
   pollCompleted() {
     this.#telemetry?.sendPollCompleted();
   }
