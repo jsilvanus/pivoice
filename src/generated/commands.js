@@ -45,6 +45,17 @@ export const commands = [
     "auth": "bearer"
   },
   {
+    "operationId": "getFeedbackGuard",
+    "command": "get-feedback-guard",
+    "method": "GET",
+    "path": "/api/v1/feedback-guard",
+    "summary": "PA feedback detector state (off by default, runtime only), settings, the current run and the last report.",
+    "pathParams": [],
+    "hasBody": false,
+    "streams": false,
+    "auth": "bearer"
+  },
+  {
     "operationId": "getHealth",
     "command": "get-health",
     "method": "GET",
@@ -171,6 +182,17 @@ export const commands = [
     "method": "PUT",
     "path": "/api/v1/audio/mixer",
     "summary": "Set ALSA mixer controls, volume levels, or mute/switch toggles (amixer sset)",
+    "pathParams": [],
+    "hasBody": true,
+    "streams": false,
+    "auth": "bearer"
+  },
+  {
+    "operationId": "setFeedbackGuard",
+    "command": "set-feedback-guard",
+    "method": "PUT",
+    "path": "/api/v1/feedback-guard",
+    "summary": "Turn the detector on or off and tune it. Reports only; pisound decides what to do. Enabled resets to off at every start.",
     "pathParams": [],
     "hasBody": true,
     "streams": false,

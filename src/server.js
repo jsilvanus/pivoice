@@ -5,6 +5,7 @@ import { redactConfig } from './config.js';
 import { ServiceError } from './service.js';
 import { validTtlMinutes } from './timing-log.js';
 import { parseNoiseFloorOptions } from './noise-floor.js';
+import { parseFeedbackGuardSettings } from './feedback-guard.js';
 
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -32,6 +33,8 @@ export const ROUTES = {
   'PUT /api/v1/logging': 'setLogging',
   'GET /api/v1/logging/timing': 'getLoggingTiming',
   'POST /api/v1/vad/noise-floor': 'sampleNoiseFloor',
+  'GET /api/v1/feedback-guard': 'getFeedbackGuard',
+  'PUT /api/v1/feedback-guard': 'setFeedbackGuard',
 };
 
 const TRANSLATION_PUT_KEYS = new Set(['mode', 'targets', 'routes', 'hostedEnabled', 'reloadMemory']);
@@ -68,6 +71,16 @@ export function createServer({ service, store, token = null, allowInsecure = fal
       }
       const card = url.searchParams.get('card') || body.card || undefined;
       return { body: await service.setMixer(card, body) };
+    },
+    getFeedbackGuard: () => ({ body: service.feedbackGuardStatus() }),
+    setFeedbackGuard: ({ body }) => {
+      let patch;
+      try {
+        patch = parseFeedbackGuardSettings(body ?? {});
+      } catch (err) {
+        throw new HttpError(400, 'invalid_request', err.message);
+      }
+      return { body: service.setFeedbackGuard(patch) };
     },
     getLogging: () => ({ body: service.timing.state() }),
     setLogging: ({ body }) => {

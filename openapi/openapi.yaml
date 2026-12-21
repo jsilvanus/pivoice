@@ -492,6 +492,37 @@ paths:
                       type: object
         "400":
           description: Invalid query
+  /api/v1/feedback-guard:
+    get:
+      operationId: getFeedbackGuard
+      tags: [feedback-guard]
+      summary: PA feedback detector state (off by default, runtime only), settings, the current run and the last report.
+      responses:
+        "200":
+          description: Detector state.
+    put:
+      operationId: setFeedbackGuard
+      tags: [feedback-guard]
+      summary: Turn the detector on or off and tune it. Reports only; pisound decides what to do. Enabled resets to off at every start.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                enabled: { type: boolean, default: false }
+                prominenceDb: { type: number, minimum: 6, maximum: 40, default: 18, description: Peak above the band median }
+                growthDb: { type: number, minimum: 1, maximum: 30, default: 6, description: Rise over the previous window that starts a run }
+                windows: { type: integer, minimum: 2, maximum: 10, default: 3, description: Consecutive windows (256 ms each) needed to report }
+                minLevelDbfs: { type: number, minimum: -80, maximum: -20, default: -50 }
+                holdOffSeconds: { type: number, minimum: 1, maximum: 600, default: 30 }
+      responses:
+        "200":
+          description: Detector state after the change.
+        "400":
+          description: Invalid settings
   /api/v1/vad/noise-floor:
     post:
       operationId: sampleNoiseFloor
