@@ -13,6 +13,7 @@ import { RadioOutputs } from './radio.js';
 import { Transcriber } from './transcriber.js';
 import { VoiceGate } from './vad.js';
 import { SpectralClassifier } from './spectral.js';
+import { FeedbackDetector } from './feedback-guard.js';
 import { SileroVad } from './silero-vad.js';
 import { FrameLevelSampler, NoiseFloorError, summarizeNoiseFloor } from './noise-floor.js';
 import { PiVoiceTelemetryPublisher } from './telemetry.js';
@@ -59,6 +60,8 @@ export class PiVoiceService {
   #vadOnDemand;
   #noiseSampling = false;
   #spectral;
+  #feedback;
+  #feedbackLast = null;
   #silero;
   #sileroInit = null;
   #auditorIdleTimer = null;
@@ -105,6 +108,9 @@ export class PiVoiceService {
     this.radio.configure({ targets: cfg.radio.targets, bitrate: cfg.radio.bitrate, sampleRate: cfg.capture.sampleRate, channels: cfg.capture.channels });
     this.#buildVoice(cfg);
     this.#spectral = new SpectralClassifier({ sampleRate: 16000 });
+    // PA feedback detector: off at every start. Reports only; the action happens in pisound behind its gate.
+    this.#feedback = new FeedbackDetector({ enabled: false });
+    this.#feedback.on('feedback', (report) => this.#onFeedback(report));
     this.#spectral.on('change', (status) => {
       const at = Number.isFinite(status.at) ? status.at : this.#now();
       this.timing.record('sound_label', { from: this.#lastLabel, to: status.label, at, confidence: status.confidence ?? null });
@@ -284,6 +290,36 @@ export class PiVoiceService {
     if (applied) this.#silero.setFloorDbfs(summary.floorDbfs);
     this.timing.record('noise_floor', { ...summary, applied, previousFloorDbfs });
     return { ...summary, seconds, dryRun, applied, previousFloorDbfs, floorDbfs: summary.floorDbfs, envValue: `PIVOICE_VAD_FLOOR_DBFS=${summary.floorDbfs}` };
+  }
+
+  /** GET /api/v1/feedback-guard: detector state and the last report. */
+  feedbackGuardStatus() {
+    return { ...this.#feedback.status, forwardUrl: process.env.PIVOICE_FEEDBACK_FORWARD_URL ? 'set' : null, lastForward: this.#feedbackLast };
+  }
+
+  /** PUT /api/v1/feedback-guard: runtime settings only; enabled resets to off at every start. */
+  setFeedbackGuard(patch) {
+    this.#feedback.configure(patch);
+    this.timing.record('feedback_guard_settings', this.#feedback.settings);
+    return this.feedbackGuardStatus();
+  }
+
+  /** A confirmed report: log it, then forward to pisound's guard route when configured. */
+  async #onFeedback(report) {
+    this.timing.record('feedback_guard_report', report);
+    const url = process.env.PIVOICE_FEEDBACK_FORWARD_URL;
+    if (!url) {
+      this.#feedbackLast = { ...report, forwarded: false, reason: 'no_forward_url' };
+      return;
+    }
+    const headers = { 'content-type': 'application/json' };
+    if (process.env.PIVOICE_FEEDBACK_FORWARD_TOKEN) headers.authorization = `Bearer ${process.env.PIVOICE_FEEDBACK_FORWARD_TOKEN}`;
+    try {
+      const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ source: 'pivoice', ...report }), signal: AbortSignal.timeout(1500) });
+      this.#feedbackLast = { ...report, forwarded: res.ok, status: res.status };
+    } catch (err) {
+      this.#feedbackLast = { ...report, forwarded: false, reason: err.name === 'TimeoutError' ? 'timeout' : 'unreachable' };
+    }
   }
 
   pollCompleted() {
@@ -662,6 +698,7 @@ export class PiVoiceService {
     const endMs = startMs + pcm.length / 32;
     this.#syncSilero();
     this.#spectral.push(pcm, endMs);
+    this.#feedback.push(pcm, startMs);
     this.#silero.push(pcm, endMs);
     this.voice.push(pcm, startMs, this.#meter.rms); // the meter already measured this buffer's RMS
     if (this.#liveAuditor?.running && this.#liveAuditor.inputMode === 'push') {
