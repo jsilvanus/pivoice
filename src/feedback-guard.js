@@ -95,6 +95,14 @@ export function analyseWindow(samples) {
   };
 }
 
+/**
+ * Start-up state of the detector, from PIVOICE_FEEDBACK_DETECTOR_START. Only the exact value 'on' starts it.
+ * Anything else (including unset) starts it off. The detector only reports; mute stays in pisound.
+ */
+export function feedbackDetectorStartsEnabled(env = process.env) {
+  return env.PIVOICE_FEEDBACK_DETECTOR_START === 'on';
+}
+
 export function parseFeedbackGuardSettings(body = {}) {
   const allowed = new Set(['enabled', 'prominenceDb', 'growthDb', 'windows', 'minLevelDbfs', 'holdOffSeconds']);
   for (const key of Object.keys(body)) if (!allowed.has(key)) throw new RangeError(`unknown field: ${key}`);

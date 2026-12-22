@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FeedbackDetector, parseFeedbackGuardSettings, analyseWindow, FEEDBACK_FFT_SIZE } from '../src/feedback-guard.js';
+import { FeedbackDetector, parseFeedbackGuardSettings, analyseWindow, FEEDBACK_FFT_SIZE, feedbackDetectorStartsEnabled } from '../src/feedback-guard.js';
 
 const RATE = 16000;
 const N = FEEDBACK_FFT_SIZE;
@@ -100,4 +100,13 @@ test('settings parser accepts known fields and rejects the rest', () => {
   assert.throws(() => parseFeedbackGuardSettings({ mode: 'mute' }), RangeError);
   assert.throws(() => parseFeedbackGuardSettings({ enabled: 'yes' }), RangeError);
   assert.throws(() => parseFeedbackGuardSettings({ windows: 1 }), RangeError);
+});
+
+test('detector start-up state comes only from PIVOICE_FEEDBACK_DETECTOR_START=on', () => {
+  assert.equal(feedbackDetectorStartsEnabled({}), false);
+  assert.equal(feedbackDetectorStartsEnabled({ PIVOICE_FEEDBACK_DETECTOR_START: 'off' }), false);
+  assert.equal(feedbackDetectorStartsEnabled({ PIVOICE_FEEDBACK_DETECTOR_START: 'mute' }), false);
+  assert.equal(feedbackDetectorStartsEnabled({ PIVOICE_FEEDBACK_DETECTOR_START: 'on' }), true);
+  assert.equal(new FeedbackDetector({ enabled: feedbackDetectorStartsEnabled({}) }).status.enabled, false);
+  assert.equal(new FeedbackDetector({ enabled: feedbackDetectorStartsEnabled({ PIVOICE_FEEDBACK_DETECTOR_START: 'on' }) }).status.enabled, true);
 });
