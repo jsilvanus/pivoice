@@ -13,7 +13,7 @@ import { RadioOutputs } from './radio.js';
 import { Transcriber } from './transcriber.js';
 import { VoiceGate } from './vad.js';
 import { SpectralClassifier } from './spectral.js';
-import { FeedbackDetector } from './feedback-guard.js';
+import { FeedbackDetector, feedbackDetectorStartsEnabled } from './feedback-guard.js';
 import { SileroVad } from './silero-vad.js';
 import { FrameLevelSampler, NoiseFloorError, summarizeNoiseFloor } from './noise-floor.js';
 import { PiVoiceTelemetryPublisher } from './telemetry.js';
@@ -108,8 +108,8 @@ export class PiVoiceService {
     this.radio.configure({ targets: cfg.radio.targets, bitrate: cfg.radio.bitrate, sampleRate: cfg.capture.sampleRate, channels: cfg.capture.channels });
     this.#buildVoice(cfg);
     this.#spectral = new SpectralClassifier({ sampleRate: 16000 });
-    // PA feedback detector: off at every start. Reports only; the action happens in pisound behind its gate.
-    this.#feedback = new FeedbackDetector({ enabled: false });
+    // PA feedback detector: off at every start unless PIVOICE_FEEDBACK_DETECTOR_START=on. Reports only; the action happens in pisound.
+    this.#feedback = new FeedbackDetector({ enabled: feedbackDetectorStartsEnabled() });
     this.#feedback.on('feedback', (report) => this.#onFeedback(report));
     this.#spectral.on('change', (status) => {
       const at = Number.isFinite(status.at) ? status.at : this.#now();
