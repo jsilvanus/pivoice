@@ -2,6 +2,9 @@ import { EventEmitter } from 'node:events';
 import { textHash } from './timing-log.js';
 
 const PUSH_STATS_MS = 10_000;
+// One POST carries at most this much queued audio (1 s of 16 kHz mono PCM16). Only a backlog is joined: an idle queue still sends at once.
+const MAX_PUSH_BODY_BYTES = 32000;
+const CONTIGUOUS_TOLERANCE_MS = 2;
 
 /** Controls an Auditor live session (direct 16 kHz mono s16le PCM push or RTSP/SRT pull). */
 export class AuditorLiveClient extends EventEmitter {
@@ -19,13 +22,16 @@ export class AuditorLiveClient extends EventEmitter {
   #pcmQueue = [];
   #pcmPumping = false;
   #maxQueuedChunks = 64;
+  #captureStamps;
+  #cursorMs = null; // capture time where the next pushed audio must start (after the pre-roll)
   #timing = null;
   #statsTimer = null;
   #stats = null;
 
-  constructor({ url, apiKey, source = null, inputMode = null, language = 'fi', fetchFn = globalThis.fetch, timing = null }) {
+  constructor({ url, apiKey, source = null, inputMode = null, language = 'fi', fetchFn = globalThis.fetch, timing = null, captureStamps = false }) {
     super();
     this.#timing = timing;
+    this.#captureStamps = Boolean(captureStamps);
     this.#baseUrl = url.replace(/\/$/, '');
     this.#apiKey = apiKey;
     this.#source = source;
@@ -46,10 +52,18 @@ export class AuditorLiveClient extends EventEmitter {
     if (this.#startPromise) return this.#startPromise;
     const generation = ++this.#generation;
     this.#stopping = false;
+    // Audio captured from now on is pushed after the pre-roll; the pre-roll already covers what came before.
+    const { preRollPcm = null, preRollStartMs = null } = options;
+    this.#cursorMs = this.#captureStamps && Buffer.isBuffer(preRollPcm) && preRollPcm.length > 0 && Number.isFinite(preRollStartMs)
+      ? preRollStartMs + preRollPcm.length / 32
+      : null;
     const pending = this.#startSession(options, generation);
     this.#startPromise = pending;
     try {
       return await pending;
+    } catch (err) {
+      if (!this.running) this.#pcmQueue = [];
+      throw err;
     } finally {
       if (this.#startPromise === pending) this.#startPromise = null;
     }
@@ -102,6 +116,7 @@ export class AuditorLiveClient extends EventEmitter {
       return this.status();
     }
     this.#sessionId = id;
+    void this.#pumpPcm(); // audio captured while the start request was in flight
     this.#timing?.record('auditor_session', {
       sessionId: id,
       inputMode: this.#inputMode,
@@ -154,22 +169,40 @@ export class AuditorLiveClient extends EventEmitter {
     return this.status();
   }
 
-  /** Pushes raw 16 kHz mono s16le PCM bytes to an active push-mode live session. */
+  /**
+   * Queues raw 16 kHz mono s16le PCM for a push-mode session. With `captureMs` (epoch ms of the first
+   * sample, from this process's clock) and capture stamps on, the audio goes out with its time, so the
+   * Auditor can time it without guessing from arrival. Audio that the pre-roll already covers is cut off.
+   * Audio is accepted while the start request is in flight and sent once the session exists.
+   */
   pushPcm(pcm, captureMs = null) {
-    if (this.#inputMode !== 'push' || !this.running || !Buffer.isBuffer(pcm) || pcm.length === 0) return;
+    if (this.#inputMode !== 'push' || !Buffer.isBuffer(pcm) || pcm.length === 0) return;
+    if (!this.running && !this.#startPromise) return;
+    let stamp = this.#captureStamps && Number.isFinite(captureMs) ? captureMs : null;
+    let data = pcm;
+    if (stamp !== null && this.#cursorMs !== null) {
+      if (stamp + data.length / 32 <= this.#cursorMs) return;
+      if (stamp < this.#cursorMs) {
+        let skip = Math.round((this.#cursorMs - stamp) * 32);
+        skip -= skip % 2;
+        data = data.subarray(skip);
+        stamp += skip / 32;
+      }
+    }
+    if (stamp !== null) this.#cursorMs = stamp + data.length / 32;
     if (this.#stats) {
       this.#stats.blocks++;
-      this.#stats.bytes += pcm.length;
-      if (captureMs !== null) {
-        this.#stats.firstCaptureMs ??= captureMs;
-        this.#stats.lastCaptureMs = captureMs;
+      this.#stats.bytes += data.length;
+      if (stamp !== null) {
+        this.#stats.firstCaptureMs ??= stamp;
+        this.#stats.lastCaptureMs = stamp;
       }
     }
     if (this.#pcmQueue.length >= this.#maxQueuedChunks) {
       this.#pcmQueue.shift();
       if (this.#stats) this.#stats.droppedBlocks++;
     }
-    this.#pcmQueue.push(pcm);
+    this.#pcmQueue.push({ pcm: data, captureMs: stamp });
     void this.#pumpPcm();
   }
 
@@ -192,12 +225,27 @@ export class AuditorLiveClient extends EventEmitter {
     try {
       while (this.#pcmQueue.length > 0 && this.running) {
         const id = this.#sessionId;
-        const chunk = this.#pcmQueue.shift();
-        if (!id || !chunk) break;
+        const first = this.#pcmQueue.shift();
+        if (!id || !first) break;
+        // Join a backlog into one POST, but only pieces that follow on from each other in time.
+        const parts = [first.pcm];
+        let bytes = first.pcm.length;
+        let next = first.captureMs === null ? null : first.captureMs + first.pcm.length / 32;
+        while (this.#pcmQueue.length > 0 && bytes < MAX_PUSH_BODY_BYTES) {
+          const item = this.#pcmQueue[0];
+          if (next !== null && (item.captureMs === null || Math.abs(item.captureMs - next) > CONTIGUOUS_TOLERANCE_MS)) break;
+          this.#pcmQueue.shift();
+          parts.push(item.pcm);
+          bytes += item.pcm.length;
+          if (next !== null) next = item.captureMs + item.pcm.length / 32;
+        }
+        const body = parts.length === 1 ? first.pcm : Buffer.concat(parts);
+        const extra = { 'content-type': 'application/octet-stream' };
+        if (first.captureMs !== null) extra['x-capture-ms'] = String(first.captureMs);
         const res = await this.#fetch(`${this.#baseUrl}/v1/live/${encodeURIComponent(id)}/audio`, {
           method: 'POST',
-          headers: this.#headers({ 'content-type': 'application/octet-stream' }),
-          body: chunk,
+          headers: this.#headers(extra),
+          body,
         });
         if (res.status === 404 || res.status === 410) {
           this.#sessionGone(id, res.status);
