@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import { ZodError } from 'zod';
+import { decide, readAccessKeys } from './access.js';
 import { redactConfig } from './config.js';
 import { ServiceError } from './service.js';
 import { validTtlMinutes } from './timing-log.js';
@@ -41,7 +42,7 @@ const TRANSLATION_PUT_KEYS = new Set(['mode', 'targets', 'routes', 'hostedEnable
 
 const digest = (value) => createHash('sha256').update(value).digest();
 
-export function createServer({ service, store, token = null, allowInsecure = false }) {
+export function createServer({ service, store, token = null, allowInsecure = false, access = { mode: 'off', keys: [] } }) {
   if (!token && !allowInsecure) {
     throw new Error('PIVOICE_API_TOKEN is required (PIVOICE_ALLOW_INSECURE=1 starts an open server for tests only)');
   }
@@ -161,10 +162,26 @@ export function createServer({ service, store, token = null, allowInsecure = fal
 
     const operationId = ROUTES[`${req.method} ${url.pathname}`];
     if (!operationId) return sendError(res, 404, 'not_found', 'No such route');
+    if (access.mode !== 'off') {
+      const decision = decide(req.method, url.pathname, req.headers.authorization, access.keys);
+      if (access.mode === 'on') {
+        if (!decision.allowed) {
+          if (decision.status === 401) res.setHeader('WWW-Authenticate', 'Bearer');
+          return sendError(res, decision.status, decision.status === 401 ? 'unauthorized' : 'forbidden', decision.status === 401 ? 'A valid access key is required' : 'Access key level is too low');
+        }
+        // Level passed: skip the legacy token check.
+        return runOperation(req, res, operationId, url);
+      }
+      if (!decision.allowed) console.warn(`pivoice: access_would_refuse ${req.method} ${url.pathname} required=${decision.required} presented=${decision.presented ?? 'none'}`);
+    }
     if (!authorised(req)) {
       res.setHeader('WWW-Authenticate', 'Bearer');
       return sendError(res, 401, 'unauthorized', 'A valid bearer token is required');
     }
+    return runOperation(req, res, operationId, url);
+  }
+
+  async function runOperation(req, res, operationId, url) {
     if (operationId === 'streamTranscriptionEvents') return streamEvents(req, res, service);
 
     try {

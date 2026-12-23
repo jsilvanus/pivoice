@@ -198,3 +198,11 @@ This project is an integral component of the [Pi Production Ecosystem](file:///d
 - `GET /api/v1/logging`, `PUT /api/v1/logging` with `{ "timing": true, "ttlMinutes": 240 }`, `GET /api/v1/logging/timing?since=<ms>&limit=<n>` (oldest first). The PUT needs the API token like the other writes.
 - CLI: `pivoice logging ...` via the generated commands (`getLogging`, `setLogging`, `getLoggingTiming`). PiGateway switches it together with pitube (`/api/v1/logging/chain` there).
 
+
+## Access levels
+
+Shared contract: piecosystem `docs/access-levels.md`. Five levels: view, content-creation, operate, setup, admin.
+
+- `PIVOICE_KEY_<LEVEL>` holds one key per level. `PIVOICE_ACCESS_ENFORCE`: `off` (default: only `PIVOICE_API_TOKEN` is checked, as before), `log` (level check logged, legacy token still decides), `on` (level keys decide; the legacy token is refused).
+- Capture, sessions, mixer levels and noise-floor sampling are operate (mixer changes still follow the sound rule). Configuration, translation, logging, idle-close and feedback-guard changes are setup.
+- `/health` and `/ready` stay open.
