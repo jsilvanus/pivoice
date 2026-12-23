@@ -505,6 +505,10 @@ export class PiVoiceService {
     if (this.#liveAuditor) {
       this.#liveAuditor.on('transcript', (event) => this.#onTranscript(event));
       this.#liveAuditor.on('live-event', (event) => this.#publish('auditor-live', event));
+      this.#liveAuditor.on('session-ended', ({ sessionId, status }) => {
+        this.#publish('auditor-live', { type: 'session-ended', sessionId, status });
+        this.#publish('activity-session', { state: 'ended', reason: `auditor-http-${status}`, sessionId, ...this.#liveAuditor.status() });
+      });
       this.#liveAuditor.on('live-error', (err) => {
         this.#publish('auditor-live', { type: 'error', message: err.message });
         if (!this.#liveAuditor?.running) {

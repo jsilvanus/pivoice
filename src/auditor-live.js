@@ -199,6 +199,10 @@ export class AuditorLiveClient extends EventEmitter {
           headers: this.#headers({ 'content-type': 'application/octet-stream' }),
           body: chunk,
         });
+        if (res.status === 404 || res.status === 410) {
+          this.#sessionGone(id, res.status);
+          break;
+        }
         if (!res.ok) {
           throw new Error(`Auditor live audio push failed (HTTP ${res.status})`);
         }
@@ -208,6 +212,22 @@ export class AuditorLiveClient extends EventEmitter {
     } finally {
       this.#pcmPumping = false;
     }
+  }
+
+  /**
+   * The Auditor answered 404/410 for this session: it is gone. Stop treating it as running, drop
+   * queued audio, and tell PiGateway (which owns the lifecycle and decides whether to open a new one).
+   */
+  #sessionGone(id, status) {
+    if (this.#sessionId !== id) return;
+    this.#sessionId = null;
+    this.#controller?.abort();
+    this.#controller = null;
+    this.#clearPushStats();
+    this.#pcmQueue = [];
+    this.#timing?.record('auditor_session_ended', { sessionId: id, status, at: Date.now() });
+    this.emit('session-ended', { sessionId: id, status });
+    this.emit('status', this.status());
   }
 
   #headers(extra = {}) {
@@ -224,6 +244,11 @@ export class AuditorLiveClient extends EventEmitter {
         const response = await this.#fetch(`${this.#baseUrl}/v1/live/${encodeURIComponent(id)}/events`, {
           headers, signal,
         });
+        if (response.status === 404 || response.status === 410) {
+          // The Auditor no longer knows this session (it restarted, or closed it). Retrying the same id never helps.
+          this.#sessionGone(id, response.status);
+          return;
+        }
         if (!response.ok || !response.body) throw new Error(`Auditor live events failed (HTTP ${response.status})`);
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
