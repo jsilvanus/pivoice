@@ -85,6 +85,8 @@ export const configSchema = z.object({
       language: z.string().regex(/^[a-z]{2,3}(-[a-z0-9]{1,8})*$/).default('fi'),
       timeoutMs: z.number().int().min(1000).max(120000).default(20000),
       maxQueue: z.number().int().min(1).max(20).default(3),
+      /** Push mode: send each block with its capture time (x-capture-ms), so the Auditor times it from PiVoice's clock. false = timed by arrival (the old way). */
+      captureStamps: z.boolean().default(true),
     })
     .default({}),
   captions: z

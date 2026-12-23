@@ -1,6 +1,7 @@
 import { execFile as nodeExecFile, spawn as nodeSpawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { BYTES_PER_MS, CHANNELS, SAMPLE_RATE } from './pcm.js';
+import { StreamClock } from './stream-clock.js';
 import { rms } from './vad.js';
 
 /** A restart counts as healthy (and resets the backoff) after this long. */
@@ -66,7 +67,7 @@ export class CaptureSupervisor extends EventEmitter {
   #timer = null;
   #backoffMs;
   #launchedAt = 0;
-  #base = 0;
+  #clock = null;
   #bytes = 0;
   #sourceBytes = 0;
   #restarts = 0;
@@ -124,7 +125,7 @@ export class CaptureSupervisor extends EventEmitter {
   }
 
   #launch() {
-    this.#base = null;
+    this.#clock = null;
     this.#launchedAt = this.#now();
     this.#bytes = 0;
     this.#sourceBytes = 0;
@@ -170,8 +171,9 @@ export class CaptureSupervisor extends EventEmitter {
     if (!this.#active) return;
     const sourceBytesPerMs = this.#config.sampleRate * this.#config.channels * 2 / 1000;
     const bytesPerMs = stream === 'source' ? sourceBytesPerMs : BYTES_PER_MS;
-    if (this.#base === null) this.#base = this.#now();
-    const startMs = Math.round(this.#base + (stream === 'source' ? this.#sourceBytes : this.#bytes) / bytesPerMs);
+    if (!this.#clock) this.#clock = new StreamClock({ now: () => this.#now() });
+    const offsetMs = (stream === 'source' ? this.#sourceBytes : this.#bytes) / bytesPerMs;
+    const startMs = stream === 'source' ? this.#clock.at(offsetMs) : this.#clock.stamp(offsetMs);
     if (stream === 'source') this.#sourceBytes += buf.length;
     else this.#bytes += buf.length;
     if (this.#now() - this.#launchedAt > STABLE_AFTER_MS) this.#backoffMs = this.#minRestartMs;

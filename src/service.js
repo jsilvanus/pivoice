@@ -492,6 +492,7 @@ export class PiVoiceService {
           language: cfg.auditor.language,
           fetchFn: this.#fetchFn,
           timing: this.timing,
+          captureStamps: cfg.auditor.captureStamps !== false,
         })
       : null;
     this.#pushAuditor = cfg.auditor.url
