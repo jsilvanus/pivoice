@@ -25,6 +25,7 @@ export class AuditorLiveClient extends EventEmitter {
   #captureStamps;
   #cursorMs = null; // capture time where the next pushed audio must start (after the pre-roll)
   #timing = null;
+  #sentLog = []; // recent POSTs: { endMs: capture end of the POST, sentAt: when pivoice sent it }
   #statsTimer = null;
   #stats = null;
 
@@ -206,6 +207,12 @@ export class AuditorLiveClient extends EventEmitter {
     void this.#pumpPcm();
   }
 
+  /** When the first POST covering `captureEndMs` was sent (pivoice clock), or null. */
+  #sentAtFor(captureEndMs) {
+    const hit = this.#sentLog.find((entry) => entry.endMs >= captureEndMs);
+    return hit ? hit.sentAt : null;
+  }
+
   /** Timing record summarising the pushed blocks since the last one (not one record per block). */
   #emitPushStats() {
     if (!this.#stats) return;
@@ -242,6 +249,10 @@ export class AuditorLiveClient extends EventEmitter {
         const body = parts.length === 1 ? first.pcm : Buffer.concat(parts);
         const extra = { 'content-type': 'application/octet-stream' };
         if (first.captureMs !== null) extra['x-capture-ms'] = String(first.captureMs);
+        if (next !== null) {
+          this.#sentLog.push({ endMs: next, sentAt: Date.now() });
+          if (this.#sentLog.length > 200) this.#sentLog.shift();
+        }
         const res = await this.#fetch(`${this.#baseUrl}/v1/live/${encodeURIComponent(id)}/audio`, {
           method: 'POST',
           headers: this.#headers(extra),
@@ -323,6 +334,10 @@ export class AuditorLiveClient extends EventEmitter {
                   text, language: data.language ?? this.#language,
                   // Raw values as the auditor sent them, for the timing log.
                   session: id, wallStart: data.wall_start, wallEnd: data.wall_end,
+                  // Optional. When pivoice sent the POST that carried the utterance's last sound (pivoice clock),
+                  // and the auditor's own queue/transcribe durations (auditor clock).
+                  sentToAuditorAt: this.#sentAtFor(endMs),
+                  auditorTiming: data.timing && typeof data.timing === 'object' ? data.timing : null,
                 };
                 this.#timing?.record('auditor_event', {
                   session: id,
@@ -330,6 +345,8 @@ export class AuditorLiveClient extends EventEmitter {
                   wallStart: data.wall_start,
                   wallEnd: data.wall_end,
                   receivedAt: Date.now(),
+                  sentToAuditorAt: event.sentToAuditorAt,
+                  auditorTiming: event.auditorTiming,
                   textLength: text.length,
                   textHash: text ? textHash(text.trim()) : null,
                 });
