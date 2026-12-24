@@ -249,6 +249,8 @@ export class AuditorLiveClient extends EventEmitter {
         const body = parts.length === 1 ? first.pcm : Buffer.concat(parts);
         const extra = { 'content-type': 'application/octet-stream' };
         if (first.captureMs !== null) extra['x-capture-ms'] = String(first.captureMs);
+        // Pivoice's clock at send time, so the auditor can return it with the utterance (optional).
+        if (first.captureMs !== null) extra['x-sent-ms'] = String(Date.now());
         if (next !== null) {
           this.#sentLog.push({ endMs: next, sentAt: Date.now() });
           if (this.#sentLog.length > 200) this.#sentLog.shift();
