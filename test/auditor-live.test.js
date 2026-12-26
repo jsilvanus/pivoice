@@ -224,3 +224,48 @@ test('a 429 at start surfaces as busy with the Auditor Retry-After', async () =>
   await assert.rejects(client.start(), (err) => err.status === 429 && err.retryAfterSeconds === 30);
   assert.equal(client.running, false);
 });
+
+test('source-rate 48 kHz push sends sample-rate/channel headers and advances cursor by 96 bytes/ms', async () => {
+  const startMeta = [];
+  const audioRequests = [];
+  const client = new AuditorLiveClient({
+    url: 'http://auditor:8090',
+    inputMode: 'push',
+    sampleRate: 48000,
+    channels: 1,
+    captureStamps: true,
+    fetchFn: async (url, init = {}) => {
+      if (init.method === 'POST' && url.endsWith('/v1/live')) {
+        startMeta.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ id: 'p48' }), { status: 202 });
+      }
+      if (url.endsWith('/events')) {
+        return new Response(new ReadableStream({ start() {} }), { headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.endsWith('/audio')) {
+        audioRequests.push({ headers: init.headers, bytes: init.body.length });
+        return new Response(JSON.stringify({ accepted_bytes: init.body.length }), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    },
+  });
+
+  await client.start();
+  assert.equal(startMeta[0].sample_rate, 48000);
+  assert.equal(startMeta[0].channels, 1);
+
+  // 9600 bytes = 100 ms at 48 kHz mono S16LE
+  client.pushPcm(Buffer.alloc(9600, 1), 10_000);
+  // Overlapping chunk starting at 10_050 ms should trim 50 ms (4800 bytes) -> 4800 bytes remaining starting at 10_100
+  client.pushPcm(Buffer.alloc(9600, 2), 10_050);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  assert.ok(audioRequests.length >= 1);
+  assert.equal(audioRequests[0].headers['x-sample-rate'], '48000');
+  assert.equal(audioRequests[0].headers['x-channels'], '1');
+  assert.equal(audioRequests[0].headers['x-capture-ms'], '10000');
+  assert.ok(audioRequests[0].headers['x-sent-ms']);
+  const totalBytes = audioRequests.reduce((sum, r) => sum + r.bytes, 0);
+  assert.equal(totalBytes, 14400);
+  await client.stop();
+});

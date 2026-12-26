@@ -143,7 +143,7 @@ export class PiVoiceService {
     this.#buildTranslation(cfg);
 
     this.capture.on('pcm', ({ pcm, startMs }) => this.#onPcm(pcm, startMs));
-    this.capture.on('source', ({ pcm }) => this.radio.write(pcm));
+    this.capture.on('source', ({ pcm, startMs }) => this.#onSourcePcm(pcm, startMs));
     this.capture.on('state', (status) => {
       // A restarted FFmpeg process starts a new sample-time epoch. Never join
       // buffered pre-restart audio to the new capture timeline.
@@ -483,6 +483,7 @@ export class PiVoiceService {
     const useLivePush = Boolean(cfg.auditor.url && liveMode === 'push');
     const useLivePull = Boolean(cfg.auditor.url && cfg.auditor.liveSourceUrl && (liveMode === 'pull' || liveMode === 'auto'));
     const useLive = useLivePush || useLivePull;
+    const pushSource = useLivePush && cfg.auditor.pushQuality === 'source';
     this.#liveAuditor = useLive
       ? new AuditorLiveClient({
           url: cfg.auditor.url,
@@ -490,6 +491,8 @@ export class PiVoiceService {
           source: useLivePush ? null : cfg.auditor.liveSourceUrl,
           inputMode: useLivePush ? 'push' : 'pull',
           language: cfg.auditor.language,
+          sampleRate: pushSource ? cfg.capture.sampleRate : 16000,
+          channels: pushSource ? cfg.capture.channels : 1,
           fetchFn: this.#fetchFn,
           timing: this.timing,
           captureStamps: cfg.auditor.captureStamps !== false,
@@ -706,7 +709,7 @@ export class PiVoiceService {
     this.#feedback.push(pcm, startMs);
     this.#silero.push(pcm, endMs);
     this.voice.push(pcm, startMs, this.#meter.rms); // the meter already measured this buffer's RMS
-    if (this.#liveAuditor?.running && this.#liveAuditor.inputMode === 'push') {
+    if (this.#liveAuditor?.running && this.#liveAuditor.inputMode === 'push' && this.#store.get().auditor.pushQuality !== 'source') {
       this.#liveAuditor.pushPcm(pcm, startMs);
     }
     const captureCfg = this.#store.get().capture;
@@ -723,6 +726,13 @@ export class PiVoiceService {
     if (!this.transcriber.configured) return;
     for (const chunk of this.#chunker.push(pcm, startMs)) {
       if (this.#transcriptionWanted(chunk.startMs)) this.transcriber.enqueue(chunk);
+    }
+  }
+
+  #onSourcePcm(pcm, startMs) {
+    this.radio.write(pcm);
+    if (this.#liveAuditor?.running && this.#liveAuditor.inputMode === 'push' && this.#store.get().auditor.pushQuality === 'source') {
+      this.#liveAuditor.pushPcm(pcm, startMs);
     }
   }
 

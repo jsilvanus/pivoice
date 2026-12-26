@@ -2,17 +2,20 @@ import { EventEmitter } from 'node:events';
 import { textHash } from './timing-log.js';
 
 const PUSH_STATS_MS = 10_000;
-// One POST carries at most this much queued audio (1 s of 16 kHz mono PCM16). Only a backlog is joined: an idle queue still sends at once.
-const MAX_PUSH_BODY_BYTES = 32000;
+const PREROLL_BYTES_PER_MS = 32; // #preroll is always 16 kHz mono PCM16
 const CONTIGUOUS_TOLERANCE_MS = 2;
 
-/** Controls an Auditor live session (direct 16 kHz mono s16le PCM push or RTSP/SRT pull). */
+/** Controls an Auditor live session (direct PCM push or RTSP/SRT pull). */
 export class AuditorLiveClient extends EventEmitter {
   #baseUrl;
   #apiKey;
   #source;
   #inputMode;
   #language;
+  #sampleRate;
+  #channels;
+  #bytesPerMs;
+  #maxPushBodyBytes;
   #fetch;
   #sessionId = null;
   #controller = null;
@@ -29,7 +32,7 @@ export class AuditorLiveClient extends EventEmitter {
   #statsTimer = null;
   #stats = null;
 
-  constructor({ url, apiKey, source = null, inputMode = null, language = 'fi', fetchFn = globalThis.fetch, timing = null, captureStamps = false }) {
+  constructor({ url, apiKey, source = null, inputMode = null, language = 'fi', sampleRate = 16000, channels = 1, fetchFn = globalThis.fetch, timing = null, captureStamps = false }) {
     super();
     this.#timing = timing;
     this.#captureStamps = Boolean(captureStamps);
@@ -38,6 +41,10 @@ export class AuditorLiveClient extends EventEmitter {
     this.#source = source;
     this.#inputMode = inputMode || (source ? 'pull' : 'push');
     this.#language = language;
+    this.#sampleRate = Number(sampleRate) || 16000;
+    this.#channels = Number(channels) || 1;
+    this.#bytesPerMs = (this.#sampleRate * this.#channels * 2) / 1000;
+    this.#maxPushBodyBytes = this.#sampleRate * this.#channels * 2;
     this.#fetch = fetchFn;
   }
 
@@ -45,7 +52,7 @@ export class AuditorLiveClient extends EventEmitter {
   get running() { return this.#sessionId !== null && !this.#stopping; }
   status() {
     const configured = Boolean(this.#baseUrl && (this.#inputMode === 'push' || this.#source));
-    return { configured, running: this.running, sessionId: this.#sessionId, inputMode: this.#inputMode };
+    return { configured, running: this.running, sessionId: this.#sessionId, inputMode: this.#inputMode, sampleRate: this.#sampleRate, channels: this.#channels };
   }
 
   async start(options = {}) {
@@ -56,7 +63,7 @@ export class AuditorLiveClient extends EventEmitter {
     // Audio captured from now on is pushed after the pre-roll; the pre-roll already covers what came before.
     const { preRollPcm = null, preRollStartMs = null } = options;
     this.#cursorMs = this.#captureStamps && Buffer.isBuffer(preRollPcm) && preRollPcm.length > 0 && Number.isFinite(preRollStartMs)
-      ? preRollStartMs + preRollPcm.length / 32
+      ? preRollStartMs + preRollPcm.length / PREROLL_BYTES_PER_MS
       : null;
     const pending = this.#startSession(options, generation);
     this.#startPromise = pending;
@@ -75,7 +82,15 @@ export class AuditorLiveClient extends EventEmitter {
       throw new Error('Auditor live source URL is not configured');
     }
     const metadata = {
-      ...(this.#inputMode === 'push' ? { input_mode: 'push', source: 'pcm://push' } : { source: this.#source }),
+      ...(this.#inputMode === 'push'
+        ? {
+            input_mode: 'push',
+            source: 'pcm://push',
+            ...(this.#sampleRate !== 16000 || this.#channels !== 1
+              ? { sample_rate: this.#sampleRate, channels: this.#channels }
+              : {}),
+          }
+        : { source: this.#source }),
       language: this.#language,
       client_ref: 'pivoice-main',
       ...(delivery ? { delivery } : {}),
@@ -181,16 +196,17 @@ export class AuditorLiveClient extends EventEmitter {
     if (!this.running && !this.#startPromise) return;
     let stamp = this.#captureStamps && Number.isFinite(captureMs) ? captureMs : null;
     let data = pcm;
+    const frameAlign = this.#channels * 2;
     if (stamp !== null && this.#cursorMs !== null) {
-      if (stamp + data.length / 32 <= this.#cursorMs) return;
+      if (stamp + data.length / this.#bytesPerMs <= this.#cursorMs) return;
       if (stamp < this.#cursorMs) {
-        let skip = Math.round((this.#cursorMs - stamp) * 32);
-        skip -= skip % 2;
+        let skip = Math.round((this.#cursorMs - stamp) * this.#bytesPerMs);
+        skip -= skip % frameAlign;
         data = data.subarray(skip);
-        stamp += skip / 32;
+        stamp += skip / this.#bytesPerMs;
       }
     }
-    if (stamp !== null) this.#cursorMs = stamp + data.length / 32;
+    if (stamp !== null) this.#cursorMs = stamp + data.length / this.#bytesPerMs;
     if (this.#stats) {
       this.#stats.blocks++;
       this.#stats.bytes += data.length;
@@ -237,17 +253,21 @@ export class AuditorLiveClient extends EventEmitter {
         // Join a backlog into one POST, but only pieces that follow on from each other in time.
         const parts = [first.pcm];
         let bytes = first.pcm.length;
-        let next = first.captureMs === null ? null : first.captureMs + first.pcm.length / 32;
-        while (this.#pcmQueue.length > 0 && bytes < MAX_PUSH_BODY_BYTES) {
+        let next = first.captureMs === null ? null : first.captureMs + first.pcm.length / this.#bytesPerMs;
+        while (this.#pcmQueue.length > 0 && bytes < this.#maxPushBodyBytes) {
           const item = this.#pcmQueue[0];
           if (next !== null && (item.captureMs === null || Math.abs(item.captureMs - next) > CONTIGUOUS_TOLERANCE_MS)) break;
           this.#pcmQueue.shift();
           parts.push(item.pcm);
           bytes += item.pcm.length;
-          if (next !== null) next = item.captureMs + item.pcm.length / 32;
+          if (next !== null) next = item.captureMs + item.pcm.length / this.#bytesPerMs;
         }
         const body = parts.length === 1 ? first.pcm : Buffer.concat(parts);
         const extra = { 'content-type': 'application/octet-stream' };
+        if (this.#sampleRate !== 16000 || this.#channels !== 1) {
+          extra['x-sample-rate'] = String(this.#sampleRate);
+          extra['x-channels'] = String(this.#channels);
+        }
         if (first.captureMs !== null) extra['x-capture-ms'] = String(first.captureMs);
         // Pivoice's clock at send time, so the auditor can return it with the utterance (optional).
         if (first.captureMs !== null) extra['x-sent-ms'] = String(Date.now());

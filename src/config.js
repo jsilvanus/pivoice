@@ -87,6 +87,8 @@ export const configSchema = z.object({
       maxQueue: z.number().int().min(1).max(20).default(3),
       /** Push mode: send each block with its capture time (x-capture-ms), so the Auditor times it from PiVoice's clock. false = timed by arrival (the old way). */
       captureStamps: z.boolean().default(true),
+      /** Push mode audio branch: '16k' = 16 kHz mono analysis stream (default); 'source' = full-rate capture stream (e.g. 48 kHz) with x-sample-rate/x-channels headers. */
+      pushQuality: z.enum(['16k', 'source']).default('16k'),
     })
     .default({}),
   captions: z
